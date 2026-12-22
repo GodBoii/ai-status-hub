@@ -8,6 +8,7 @@ import random
 import re
 import sqlite3
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -1971,12 +1972,29 @@ def loop_forever(store: Store, config_path: Path, interval: int, output_dir: Pat
         time.sleep(sleep_for)
 
 
+def parse_report_day(day: str) -> datetime:
+    if len(day) != 10:
+        raise ValueError(f"Invalid --day {day!r}: expected YYYY-MM-DD")
+    try:
+        parsed = datetime.strptime(day, "%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError(f"Invalid --day {day!r}: expected a valid calendar date in YYYY-MM-DD format") from exc
+    if parsed.date().isoformat() != day:
+        raise ValueError(f"Invalid --day {day!r}: expected strict YYYY-MM-DD format")
+    return parsed.replace(tzinfo=timezone.utc)
+
+
+def _validate_cli_report_day(day: str) -> str:
+    try:
+        parse_report_day(day)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+    return day
+
+
 def run_report(store: Store, day: Optional[str] = None) -> Dict[str, Any]:
-    if day:
-        try:
-            dt = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
-        except Exception:
-            dt = utcnow()
+    if day is not None:
+        dt = parse_report_day(day)
     else:
         dt = utcnow()
     return generate_daily_report(store, DEFAULT_REPORT_DIR, now=dt)
@@ -1998,7 +2016,7 @@ def parse_args() -> argparse.Namespace:
     loop.set_defaults(command="loop")
 
     report = subparsers.add_parser("report", help="generate report for a day")
-    report.add_argument("--day", required=False, help="YYYY-MM-DD")
+    report.add_argument("--day", type=_validate_cli_report_day, required=False, help="YYYY-MM-DD")
     report.set_defaults(command="report")
 
     return parser.parse_args()
@@ -2018,7 +2036,11 @@ def main() -> None:
         elif args.command == "loop":
             loop_forever(store, config_path, args.interval, output_dir, public_dir)
         elif args.command == "report":
-            result = run_report(store, day=getattr(args, "day", None))
+            try:
+                result = run_report(store, day=getattr(args, "day", None))
+            except ValueError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                raise SystemExit(2) from exc
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
             raise ValueError(f"Unsupported command: {args.command}")
